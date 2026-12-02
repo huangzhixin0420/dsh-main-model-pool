@@ -456,7 +456,7 @@ test("开关开启：子代理会话不写 team/mode", async () => {
   assert.equal(teamEvents.length, 0);
 });
 
-test("开关开启：带历史的会话不写 team/mode", async () => {
+test("开关开启：跑过轮次的旧会话不写 team/mode", async () => {
   const { ctx, handlers } = stubCtx();
   apply(ctx, {
     enabled: fieldRef(true),
@@ -464,13 +464,44 @@ test("开关开启：带历史的会话不写 team/mode", async () => {
     teamOnNewSession: fieldRef(true),
   });
 
-  const { agent } = freshAgent("s1", { firstLiveSeq: 4 });
+  const { agent } = freshAgent("s1", {
+    firstLiveSeq: 4,
+    events: [
+      { type: "session/end-seed", data: {} },
+      { type: "turn/start", data: { turn: 1 } },
+      { type: "turn/end", data: { turn: 1 } },
+    ],
+  });
   await createdAsync(handlers, agent);
 
   const teamEvents = agent.session
     .snapshotEvents(0)
     .filter((event) => event.type === "team/mode");
   assert.equal(teamEvents.length, 0);
+});
+
+test("开关开启：Web resume 路径的空白新会话写 team/mode", async () => {
+  // Web 新建空白会话走 agents.resume()，日志里已有一条恢复边界标记
+  // （session/end-seed，data 为 {}），firstLiveSeq 已是 1。
+  const { ctx, handlers, flushed } = stubCtx();
+  apply(ctx, {
+    enabled: fieldRef(true),
+    pools: fieldRef([{ provider: "p", model: "m" }]),
+    teamOnNewSession: fieldRef(true),
+  });
+
+  const { agent } = freshAgent("s1", {
+    firstLiveSeq: 1,
+    events: [{ type: "session/end-seed", data: {} }],
+  });
+  await createdAsync(handlers, agent);
+
+  const teamEvents = agent.session
+    .snapshotEvents(0)
+    .filter((event) => event.type === "team/mode");
+  assert.equal(teamEvents.length, 1);
+  assert.deepEqual(teamEvents[0].data, { enabled: true });
+  assert.deepEqual(flushed, ["s1"]);
 });
 
 test("开关开启：写事件失败不让会话创建失败", async () => {

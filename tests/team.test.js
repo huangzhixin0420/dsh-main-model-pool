@@ -71,11 +71,20 @@ test("teamDefaultVerdict：子代理 / 子会话 / seed / 有历史都拒绝", (
   const seededHeader = stubSession({ header: { isSeeded: true } });
   assert.equal(teamDefaultVerdict({ session: seededHeader.session }).reason, "seeded");
 
-  const seededEvent = stubSession({ events: [{ type: "session/end-seed" }] });
-  assert.equal(teamDefaultVerdict({ session: seededEvent.session }).reason, "seeded");
+  // 恢复边界标记（session/end-seed，data 不带 inherited）不再排除：
+  // Web 新建空白会话走 agents.resume() 就是这种形状，必须放行。
+  const restoreMarker = stubSession({
+    firstLiveSeq: 1,
+    events: [{ type: "session/end-seed", data: {} }],
+  });
+  assert.deepEqual(teamDefaultVerdict({ session: restoreMarker.session }), { ok: true });
 
-  const history = stubSession({ firstLiveSeq: 3 });
-  assert.equal(teamDefaultVerdict({ session: history.session }).reason, "not-fresh");
+  // 跑过轮次的会话排除。
+  const ranTurn = stubSession({
+    firstLiveSeq: 3,
+    events: [{ type: "turn/start", data: { turn: 1 } }],
+  });
+  assert.equal(teamDefaultVerdict({ session: ranTurn.session }).reason, "ran-turn");
 });
 
 test("teamDefaultVerdict：已显式选过协作的不覆盖", () => {
@@ -117,4 +126,36 @@ test("applyTeamMode：值没变则不重复写事件", async () => {
 
   assert.equal(await applyTeamMode(ctx, { session }, true), false);
   assert.equal(events.length, 1);
+});
+
+test("teamDefaultVerdict：Web resume 路径（日志里只有恢复边界标记）算全新", () => {
+  // Web 新建空白会话走 agents.resume()，恢复出来的会话日志里已有一条
+  // session/end-seed（data 为 {}，是恢复边界标记而非继承历史），
+  // 于是 firstLiveSeq === 1。这种会话必须放行。
+  const { session } = stubSession({
+    firstLiveSeq: 1,
+    events: [{ type: "session/end-seed", data: {} }],
+  });
+  assert.deepEqual(teamDefaultVerdict({ session }), { ok: true });
+});
+
+test("teamDefaultVerdict：跑过轮次的旧会话不放行", () => {
+  const { session } = stubSession({
+    firstLiveSeq: 3,
+    events: [
+      { type: "session/end-seed", data: {} },
+      { type: "turn/start", data: { turn: 1 } },
+      { type: "turn/end", data: { turn: 1 } },
+    ],
+  });
+  assert.equal(teamDefaultVerdict({ session }).reason, "ran-turn");
+});
+
+test("teamDefaultVerdict：fork 子会话（isSeeded）不放行", () => {
+  const { session } = stubSession({
+    header: { isSeeded: true },
+    firstLiveSeq: 5,
+    events: [{ type: "session/end-seed", data: { inherited: true } }],
+  });
+  assert.equal(teamDefaultVerdict({ session }).reason, "seeded");
 });
