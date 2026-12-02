@@ -1,7 +1,7 @@
 {
   "name": "dsh-main-model-pool",
   "version": "0.2.0",
-  "description": "主会话模型池：新建会话时按严格主备或均衡分配从候选模型池中选模型，每个候选独立并发上限；池内全满回退全局默认模型。可选让新建会话默认启用智能体协作（Agent Teams）。",
+  "description": "主会话模型池：新建会话时按严格主备、均衡分配或同级均衡从候选模型池中选模型，每个候选独立并发上限；池内全满回退全局默认模型。可选让新建会话默认启用智能体协作（Agent Teams）。",
   "type": "module",
   "main": "index.js",
   "license": "MIT",

@@ -73,14 +73,14 @@ test("readConfig 解包协作开关（字段级 volatile 与普通值）", () =>
 test("normalizePoolEntries 补默认值并丢掉不完整条目", () => {
   const entries = normalizePoolEntries([
     { provider: "p", model: "a" },
-    { provider: "p", model: "b", maxConcurrent: 7, weight: 4 },
+    { provider: "p", model: "b", maxConcurrent: 7, weight: 4, peerGroup: 2 },
     { provider: "", model: "bad" },
     { provider: "p" },
     null,
   ]);
   assert.deepEqual(entries, [
-    { provider: "p", model: "a", maxConcurrent: 3, weight: 1 },
-    { provider: "p", model: "b", maxConcurrent: 7, weight: 4 },
+    { provider: "p", model: "a", maxConcurrent: 3, weight: 1, peerGroup: 0 },
+    { provider: "p", model: "b", maxConcurrent: 7, weight: 4, peerGroup: 2 },
   ]);
 });
 

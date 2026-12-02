@@ -2,11 +2,13 @@
  * dsh-main-model-pool：新建主会话的模型池（服务端部分）。
  *
  * 行为（既有语义不得改动；`strategy` 为增量能力）：
- * 1. `pools` 每项 `{provider, model, maxConcurrent=3, weight=1}`；
- * 2. 两种策略可切换（`strategy` 字段，默认 `strict-priority`）：
+ * 1. `pools` 每项 `{provider, model, maxConcurrent=3, weight=1, peerGroup=0}`；
+ * 2. 三种策略可切换（`strategy` 字段，默认 `strict-priority`）：
  *    - 严格主备：weight 降序、同 weight 按配置数组顺序，高优先级候选未占满
  *      自己的 maxConcurrent 时绝不轮到低优先级；
  *    - 均衡分配：在还有余量的候选里挑累计指派次数最少的，同次数按配置顺序；
+ *    - 同级均衡：同 `peerGroup` 的候选互为同级，组间按组权重（组内最大
+ *      weight）降序，组内按累计指派次数轮转；`peerGroup` 为 0 表示独占一组；
  * 3. 只在新建主会话的 `agent/created` 里选一次，调用
  *    `agent.model.select({ provider, model })`（不带 reasoningEffort）；
  *    已有会话、resume（带历史）、fork 一律不动；
@@ -60,6 +62,9 @@ const PoolEntry = z.object({
   model: z.string().min(1).required(),
   maxConcurrent: z.number().min(1).step(1).default(DEFAULT_MAX_CONCURRENT),
   weight: z.number().min(1).step(1).default(DEFAULT_WEIGHT),
+  // 同级组：0 表示独占一组（默认，老配置零迁移）；>0 时相同值互为同级。
+  // `.min(0).step(1)` 保证非负整数；只在 tier-balanced 下参与选择。
+  peerGroup: z.number().min(0).step(1).default(0),
 });
 
 /**
@@ -109,6 +114,11 @@ export {
   selectCandidate,
   selectStrictPriority,
   selectBalanced,
+  selectTierBalanced,
+  groupByPeerGroup,
+  orderPeerGroups,
+  groupWeightOf,
+  peerGroupOf,
   orderCandidates,
   availableOf,
   occupiedOf,

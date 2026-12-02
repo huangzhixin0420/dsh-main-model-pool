@@ -109,11 +109,12 @@ test("余量 = maxConcurrent - running - pending", () => {
   assert.equal(availableOf(candidate({ maxConcurrent: 3, running: 3, pending: 0 })), 0);
 });
 
-test("策略枚举与默认值：两种策略，默认严格主备", () => {
-  assert.deepEqual([...STRATEGIES], ["strict-priority", "balanced"]);
+test("策略枚举与默认值：三种策略，默认严格主备，新策略追加在末尾", () => {
+  assert.deepEqual([...STRATEGIES], ["strict-priority", "balanced", "tier-balanced"]);
   assert.equal(DEFAULT_STRATEGY, "strict-priority");
   assert.equal(STRATEGY, "strict-priority");
   assert.equal(normalizeStrategy("balanced"), "balanced");
+  assert.equal(normalizeStrategy("tier-balanced"), "tier-balanced");
   assert.equal(normalizeStrategy("unknown"), "strict-priority");
   assert.equal(normalizeStrategy(undefined), "strict-priority");
 });

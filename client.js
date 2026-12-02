@@ -5,13 +5,16 @@
 //
 // 配置落在 cordis.patch.yml 的 main-model-pool.config：
 //   enabled: boolean                                            —— 标量，走 SettingsFormModel 的 staged/save
-//   strategy: "strict-priority" | "balanced"                    —— 标量，同一表单通道提交
+//   strategy: "strict-priority" | "balanced" | "tier-balanced"  —— 标量，同一表单通道提交
 //   teamOnNewSession: boolean                                   —— 标量，同一表单通道提交
-//   pools: Array<{ provider, model, maxConcurrent, weight }>    —— 数组，走控制器自己的 scope.mutate
+//   pools: Array<{ provider, model, maxConcurrent, weight, peerGroup }> —— 数组，走控制器自己的 scope.mutate
 //
-// 界面上的「优先级」在存储层就是 weight（严格主备按 weight 降序选），
-// 字段名与 schema 保持一致，不另造 priority，避免与服务端脱节。
-// 均衡分配不使用 weight，但切换策略时它的值必须原样保留，不能清空。
+// 界面上的「优先级」在存储层就是 weight（严格主备按 weight 降序选，
+// 同级均衡按组内最大 weight 定组间层级），字段名与 schema 保持一致，
+// 不另造 priority，避免与服务端脱节。
+// 「同级组」在存储层就是 peerGroup：0 表示独占一组，>0 时相同值互为同级。
+// 均衡分配不使用 weight、严格主备不使用 peerGroup，但切换策略时它们的值
+// 必须原样保留，不能清空。
 //
 // 两段提交的顺序不能反：先 form.save() 提交标量，再 scope.mutate 提交数组。
 // form 在创建时捕获了 baseline.revision；若先 mutate，namespace revision 已递增，
@@ -25,7 +28,8 @@
   // 上次加策略漏项，就是因为「值」和「标签」各写了一份、只改了一处。
   var STRATEGY_OPTIONS = [
     { value: "strict-priority", label: "严格主备" },
-    { value: "balanced", label: "均衡分配" }
+    { value: "balanced", label: "均衡分配" },
+    { value: "tier-balanced", label: "同级均衡" }
   ];
   var DEFAULT_STRATEGY = "strict-priority";
   var STRATEGY_VALUES = STRATEGY_OPTIONS.map(function (option) { return option.value; });
@@ -51,6 +55,21 @@
   }
 
   /**
+   * 解析「≥0 的整数」。
+   *
+   * 同级组的 0 是合法值（独占一组），不能复用 parsePositiveInt 的 ≥1；
+   * 空串、负数、小数、科学计数法一律返回 undefined（红边 + 禁用保存）。
+   */
+  function parseNonNegativeInt(text) {
+    if (typeof text !== "string") return undefined;
+    var trimmed = text.trim();
+    if (!/^\d+$/.test(trimmed)) return undefined;
+    var value = Number(trimmed);
+    if (!Number.isSafeInteger(value) || value < 0) return undefined;
+    return value;
+  }
+
+  /**
    * 候选路由的身份键；只用于查找。
    *
    * 用 JSON 编码而不是分隔符拼接：provider/model 自带分隔符时后者会碰撞
@@ -66,7 +85,7 @@
     return { provider: parts[0], model: parts[1] };
   }
 
-  /** 把已存配置归一成 { provider, model, maxConcurrent, weight } 数组。 */
+  /** 把已存配置归一成 { provider, model, maxConcurrent, weight, peerGroup } 数组。 */
   function normalizePools(raw) {
     if (!Array.isArray(raw)) return [];
     var out = [];
@@ -81,11 +100,16 @@
       }
       var weight = entry.weight;
       if (!Number.isInteger(weight) || weight < 1) weight = DEFAULT_WEIGHT;
+      // 老配置没有 peerGroup：补 0（独占一组），与服务端 schema 的 default(0)
+      // 保持同一套迁移语义。
+      var peerGroup = entry.peerGroup;
+      if (!Number.isInteger(peerGroup) || peerGroup < 0) peerGroup = 0;
       out.push({
         provider: entry.provider,
         model: entry.model,
         maxConcurrent: maxConcurrent,
-        weight: weight
+        weight: weight,
+        peerGroup: peerGroup
       });
     }
     return out;
@@ -334,7 +358,8 @@
             provider: pool.provider,
             model: pool.model,
             limit: String(pool.maxConcurrent),
-            weight: String(pool.weight)
+            weight: String(pool.weight),
+            peerGroup: String(pool.peerGroup)
           };
         }
         return map;
@@ -352,7 +377,8 @@
               provider: entry.provider,
               model: entry.model,
               limit: entry.limit,
-              weight: entry.weight
+              weight: entry.weight,
+              peerGroup: entry.peerGroup
             };
           }
           this.draft = draft;
@@ -365,8 +391,10 @@
         var selected = entry !== undefined;
         var limitText = selected ? entry.limit : "";
         var weightText = selected ? entry.weight : "";
+        var peerGroupText = selected ? entry.peerGroup : "";
         var limitValue = selected ? parsePositiveInt(limitText) : undefined;
         var weightValue = selected ? parsePositiveInt(weightText) : undefined;
+        var peerGroupValue = selected ? parseNonNegativeInt(peerGroupText) : undefined;
         return {
           key: key,
           provider: provider,
@@ -376,11 +404,18 @@
           selected: selected,
           limitText: limitText,
           weightText: weightText,
+          peerGroupText: peerGroupText,
           limitValue: limitValue,
           weightValue: weightValue,
+          peerGroupValue: peerGroupValue,
           limitInvalid: selected && limitValue === undefined,
           weightInvalid: selected && weightValue === undefined,
-          invalid: selected && (limitValue === undefined || weightValue === undefined)
+          peerGroupInvalid: selected && peerGroupValue === undefined,
+          invalid: selected && (
+            limitValue === undefined ||
+            weightValue === undefined ||
+            peerGroupValue === undefined
+          )
         };
       };
 
@@ -406,6 +441,7 @@
           if (row.limitInvalid) invalidCount++;
           else totalConcurrency += row.limitValue;
           if (row.weightInvalid) invalidCount++;
+          if (row.peerGroupInvalid) invalidCount++;
         }
 
         for (var g = 0; g < catalog.length; g++) {
@@ -464,11 +500,13 @@
           var entry = map[keys[i]];
           var limit = parsePositiveInt(entry.limit);
           var weight = parsePositiveInt(entry.weight);
+          var peerGroup = parseNonNegativeInt(entry.peerGroup);
           out.push({
             provider: entry.provider,
             model: entry.model,
             maxConcurrent: limit === undefined ? DEFAULT_MAX_CONCURRENT : limit,
-            weight: weight === undefined ? DEFAULT_WEIGHT : weight
+            weight: weight === undefined ? DEFAULT_WEIGHT : weight,
+            peerGroup: peerGroup === undefined ? 0 : peerGroup
           });
         }
         return out;
@@ -484,6 +522,7 @@
           if (current[i].model !== desired[i].model) return true;
           if (current[i].maxConcurrent !== desired[i].maxConcurrent) return true;
           if (current[i].weight !== desired[i].weight) return true;
+          if (current[i].peerGroup !== desired[i].peerGroup) return true;
         }
         return false;
       };
@@ -512,7 +551,6 @@
           enabled: enabled,
           strategy: strategy,
           strategyOptions: STRATEGY_OPTIONS,
-          balanced: strategy === "balanced",
           teamOnNewSession: this.teamOnNewSession(),
           dirty: dirty,
           // 停用态静态（无未保存改动）时 dirty=false，保存自然禁用。
@@ -583,14 +621,15 @@
             provider: route.provider,
             model: route.model,
             limit: String(DEFAULT_MAX_CONCURRENT),
-            weight: String(DEFAULT_WEIGHT)
+            weight: String(DEFAULT_WEIGHT),
+            peerGroup: "0"
           };
         }
         this.failed = false;
         this.publish();
       };
 
-      /** 改某行的并发上限或优先级（字段名：limit / weight）。 */
+      /** 改某行的并发上限、优先级或同级组（字段名：limit / weight / peerGroup）。 */
       ModelPoolController.prototype.setField = function (key, field, text) {
         if (this.saving || !this.isWritable() || !this.enabled()) return;
         var draft = this.beginDraft();
@@ -666,7 +705,8 @@
                 provider: item.provider,
                 model: item.model,
                 maxConcurrent: item.maxConcurrent,
-                weight: item.weight
+                weight: item.weight,
+                peerGroup: item.peerGroup
               };
             })
           }])).then(function (result) {
@@ -707,6 +747,7 @@
           toggleRow: function (key) { self.toggleRow(key); },
           setLimit: function (key, value) { self.setField(key, "limit", value); },
           setWeight: function (key, value) { self.setField(key, "weight", value); },
+          setPeerGroup: function (key, value) { self.setField(key, "peerGroup", value); },
           clearSelected: function () { self.clearSelected(); },
           retryCatalog: function () {
             self.catalogStatus = "idle";
@@ -723,15 +764,33 @@
       };
 
       /**
-       * 单行渲染。disabled 同时覆盖「保存中/不可写」「已停用」与「均衡分配」。
-       * 均衡策略只按 assigned 轮转，weight 不参与选择；这里置灰但保留值，
-       * 切回严格主备时原样恢复可编辑，不清空用户已填的优先级。
+       * 单行渲染。置灰按策略分别判（设计稿 6.1 的表格）：
+       * - strict-priority：weight 可编辑，peerGroup 置灰（该策略不看同级组）；
+       * - balanced：两者都置灰（该策略既不看 weight 也不看 peerGroup）；
+       * - tier-balanced：两者都可编辑（组间层级看 weight，组内均衡看 peerGroup）。
+       * 直接传 strategy、不传两个独立布尔：四种组合由一张表决定，避免拼出
+       * 语义上不存在的状态。置灰但保留值，切回可用策略时原样恢复，不清空。
        */
-      function renderRow(row, listDisabled, handlers, balanced) {
+      function renderRow(row, listDisabled, handlers, strategy) {
         var selected = row.selected;
-        var weightDisabled = listDisabled || !selected || balanced;
+        // 按设计稿 6.1 的表格逐策略给「可编辑」：未来新增策略默认置灰，
+        // 比默认可编辑安全；不依赖「当前只有三种策略」这个隐含前提。
+        var weightEditable = strategy === "strict-priority" || strategy === "tier-balanced";
+        var peerGroupEditable = strategy === "tier-balanced";
+        var balanced = strategy === "balanced";
+        var weightDisabled = listDisabled || !selected || !weightEditable;
+        var peerGroupDisabled = listDisabled || !selected || !peerGroupEditable;
         var limitClass = "mmp-num" + (row.limitInvalid ? " bad" : (selected && !listDisabled ? " on" : ""));
         var weightClass = "mmp-num" + (row.weightInvalid ? " bad" : (selected && !weightDisabled ? " on" : ""));
+        var peerGroupClass = "mmp-num" + (row.peerGroupInvalid ? " bad" : (selected && !peerGroupDisabled ? " on" : ""));
+        // 错误文案按字段给：并发/优先级要求 ≥1，同级组允许 0，不能共用一句。
+        var errorText = "";
+        if (row.limitInvalid || row.weightInvalid) errorText = "应为 ≥1 的整数";
+        if (row.peerGroupInvalid) {
+          errorText = errorText.length > 0
+            ? errorText + "；同级组应为 ≥0 的整数"
+            : "同级组应为 ≥0 的整数";
+        }
         return jsxs("div", {
           className: "mmp-row" + (selected ? " on" : "") + (row.invalid ? " bad" : ""),
           "data-mmp-row": row.key,
@@ -787,8 +846,28 @@
                 })
               ]
             }),
+            jsxs("div", {
+              className: "mmp-field",
+              children: [
+                jsx("label", { children: "同级组" }),
+                jsx("input", {
+                  type: "text",
+                  inputMode: "numeric",
+                  autoComplete: "off",
+                  className: peerGroupClass,
+                  value: selected ? row.peerGroupText : "",
+                  placeholder: selected ? "" : "—",
+                  disabled: peerGroupDisabled,
+                  title: peerGroupEditable ? undefined : "仅同级均衡策略使用同级组",
+                  "aria-label": row.name + " 同级组",
+                  "aria-invalid": row.peerGroupInvalid ? "true" : undefined,
+                  "data-mmp-peer-group": row.key,
+                  onChange: function (event) { handlers.setPeerGroup(row.key, event.currentTarget.value); }
+                })
+              ]
+            }),
             row.invalid
-              ? jsx("div", { className: "mmp-err", children: "应为 ≥1 的整数" })
+              ? jsx("div", { className: "mmp-err", children: errorText })
               : null
           ]
         }, row.key);
@@ -810,7 +889,8 @@
         var handlers = {
           toggleRow: props.toggleRow,
           setLimit: props.setLimit,
-          setWeight: props.setWeight
+          setWeight: props.setWeight,
+          setPeerGroup: props.setPeerGroup
         };
 
         var listChildren = [];
@@ -831,7 +911,7 @@
               children: [
                 jsx("div", { className: "mmp-groupName", children: group.name }),
                 group.rows.map(function (row) {
-                  return renderRow(row, listDisabled, handlers, state.balanced);
+                  return renderRow(row, listDisabled, handlers, state.strategy);
                 })
               ]
             }, group.id));
@@ -938,13 +1018,19 @@
                 })
               ]
             }),
-            state.balanced
+            state.strategy === "balanced"
               ? jsx("div", {
                 className: "mmp-hint",
                 "data-mmp-strategy-hint": true,
                 children: "均衡分配不使用优先级"
               })
-              : null
+              : state.strategy === "tier-balanced"
+                ? jsx("div", {
+                  className: "mmp-hint",
+                  "data-mmp-strategy-hint": true,
+                  children: "同级组相同的候选之间均衡分派，组间仍按优先级"
+                })
+                : null
           ]
         }, "strategy"));
 
@@ -1061,6 +1147,7 @@
         DEFAULT_STRATEGY: DEFAULT_STRATEGY,
         normalizeStrategy: normalizeStrategy,
         parsePositiveInt: parsePositiveInt,
+        parseNonNegativeInt: parseNonNegativeInt,
         poolKey: poolKey,
         parsePoolKey: parsePoolKey,
         normalizePools: normalizePools,

@@ -45,6 +45,7 @@ test("乐观占位 → turn/start 转 running → turn/end 释放", () => {
     occupied: 1,
     available: 0,
     maxConcurrent: 1,
+    peerGroup: 0,
     assigned: 1,
   });
 
