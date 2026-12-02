@@ -42,6 +42,7 @@ test("readConfig 解包整份顶层 volatile（config.get()）", () => {
     enabled: true,
     strategy: "strict-priority",
     pools: [{ provider: "p", model: "m" }],
+    teamOnNewSession: false,
   });
 });
 
@@ -50,9 +51,23 @@ test("readConfig 对普通对象原样解包", () => {
     enabled: true,
     strategy: "strict-priority",
     pools: [],
+    teamOnNewSession: false,
   });
   assert.deepEqual(readConfig(null), {});
   assert.deepEqual(readConfig(undefined), {});
+});
+
+test("readConfig 解包协作开关（字段级 volatile 与普通值）", () => {
+  const unwrapped = readConfig({ teamOnNewSession: fieldRef(true) });
+  assert.equal(unwrapped.teamOnNewSession, true);
+
+  assert.equal(readConfig({ teamOnNewSession: true }).teamOnNewSession, true);
+  assert.equal(readConfig({ teamOnNewSession: false }).teamOnNewSession, false);
+  assert.equal(readConfig({ teamOnNewSession: "true" }).teamOnNewSession, false);
+  assert.equal(
+    readConfig({ get: () => ({ teamOnNewSession: true }) }).teamOnNewSession,
+    true,
+  );
 });
 
 test("normalizePoolEntries 补默认值并丢掉不完整条目", () => {

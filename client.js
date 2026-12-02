@@ -6,6 +6,7 @@
 // 配置落在 cordis.patch.yml 的 main-model-pool.config：
 //   enabled: boolean                                            —— 标量，走 SettingsFormModel 的 staged/save
 //   strategy: "strict-priority" | "balanced"                    —— 标量，同一表单通道提交
+//   teamOnNewSession: boolean                                   —— 标量，同一表单通道提交
 //   pools: Array<{ provider, model, maxConcurrent, weight }>    —— 数组，走控制器自己的 scope.mutate
 //
 // 界面上的「优先级」在存储层就是 weight（严格主备按 weight 降序选），
@@ -125,6 +126,12 @@
 
         ".mmp-divider{height:1px;margin:16px 0 14px;background:rgba(255,255,255,.08)}",
 
+        // 「新会话默认启用智能体协作」：一行（行高 32），右侧复用既有的
+        // .mmp-switch 控件（36×20），不另造第二套开关视觉。
+        ".mmp-teamRow{display:flex;align-items:center;height:32px;padding:0 8px;border-radius:8px}",
+        ".mmp-teamLabel{flex:1 1 auto;min-width:0;font-size:13px;letter-spacing:.1px;color:#F9FAFB}",
+        ".mmp-teamRow .mmp-switch{margin-top:0}",
+
         // 分配策略：行高 32、下拉 24 高、圆角 8，色值复用候选行输入框
         ".mmp-strategy{margin:0 0 10px}",
         ".mmp-strategyRow{display:flex;align-items:center;height:32px;padding:0 8px;border-radius:8px}",
@@ -213,6 +220,18 @@
         }
       };
 
+      // 「新会话默认启用智能体协作」也是标量，和 enabled / strategy 共用
+      // 同一条 staged → plan → mutate 通道，一次 form.save() 全提交。
+      var TEAM_SPEC = {
+        field: "teamOnNewSession",
+        format: function (value) { return value === true ? "true" : "false"; },
+        parse: function (text) {
+          if (text === "true") return { kind: "set", value: true };
+          if (text === "false") return { kind: "set", value: false };
+          return undefined;
+        }
+      };
+
       // pools 必须作为正式字段注册：SettingsFormModel 的 specs 里没有它时，
       // 任何 field("pools")/队列路径都会当作「没有这个字段」，改动无法进入
       // 待提交队列，保存时被静默丢弃且没有任何报错。
@@ -251,7 +270,7 @@
         this.draft = undefined;   // 草稿池；undefined 表示未改动（直接读已存配置）
         this.saving = false;
         this.failed = false;
-        this.form = new primitives.SettingsFormModel(scope, [ENABLED_SPEC, STRATEGY_SPEC, POOLS_SPEC]);
+        this.form = new primitives.SettingsFormModel(scope, [ENABLED_SPEC, STRATEGY_SPEC, TEAM_SPEC, POOLS_SPEC]);
         this.actions = this.form.actions();
         this.store = this.form.bind(function () { return self.projection(); });
         this.unsubscribe = scope.subscribe(function () {
@@ -278,6 +297,19 @@
       /** 当前编辑态的策略（含未保存的 staged 值）。 */
       ModelPoolController.prototype.strategy = function () {
         return normalizeStrategy(this.form.field("strategy").text);
+      };
+
+      /** 当前编辑态的「新会话默认启用智能体协作」（含未保存的 staged 值）。 */
+      ModelPoolController.prototype.teamOnNewSession = function () {
+        return this.form.field("teamOnNewSession").text === "true";
+      };
+
+      /** 切换「新会话默认启用智能体协作」。 */
+      ModelPoolController.prototype.setTeamOnNewSession = function (value) {
+        if (this.saving || !this.isWritable()) return;
+        this.actions.edit("teamOnNewSession", value === true ? "true" : "false");
+        this.failed = false;
+        this.publish();
       };
 
       /** 已存配置里的池（Host 侧真值）。 */
@@ -481,6 +513,7 @@
           strategy: strategy,
           strategyOptions: STRATEGY_OPTIONS,
           balanced: strategy === "balanced",
+          teamOnNewSession: this.teamOnNewSession(),
           dirty: dirty,
           // 停用态静态（无未保存改动）时 dirty=false，保存自然禁用。
           canSave: writable && !this.saving && view.invalidCount === 0 && dirty,
@@ -670,6 +703,7 @@
             self.actions.edit("enabled", enabled ? "true" : "false");
           },
           setStrategy: function (value) { self.setStrategy(value); },
+          setTeamOnNewSession: function (value) { self.setTeamOnNewSession(value); },
           toggleRow: function (key) { self.toggleRow(key); },
           setLimit: function (key, value) { self.setField(key, "limit", value); },
           setWeight: function (key, value) { self.setField(key, "weight", value); },
@@ -851,6 +885,37 @@
         }, "head"));
 
         children.push(jsx("div", { className: "mmp-divider" }, "divider"));
+
+        // 「新会话默认启用智能体协作」：与模型池无关的独立开关。
+        // 放在分隔线之下、策略之上：它是「新建会话时的默认行为」，层级
+        // 高于「从池里选哪个模型」。
+        children.push(jsx("div", {
+          className: "mmp-teamRow",
+          "data-mmp-team-row": true,
+          children: [
+            jsx("span", {
+              className: "mmp-teamLabel",
+              "data-mmp-team-label": true,
+              children: "新会话启用智能体协作"
+            }),
+            jsx("button", {
+              type: "button",
+              role: "switch",
+              className: "mmp-switch" + (state.teamOnNewSession ? "" : " off"),
+              "aria-checked": state.teamOnNewSession ? "true" : "false",
+              "aria-label": "新会话启用智能体协作",
+              "data-mmp-team-switch": state.teamOnNewSession ? "on" : "off",
+              disabled: formDisabled,
+              onClick: function () { props.setTeamOnNewSession(!state.teamOnNewSession); }
+            })
+          ]
+        }, "team"));
+
+        children.push(jsx("div", {
+          className: "mmp-hint",
+          "data-mmp-team-hint": true,
+          children: "开启后，新建会话默认打开智能体团队协作（共享任务板）。"
+        }, "team-hint"));
 
         // 分配策略在候选列表上方：先定策略，再理解「优先级」为何可能置灰。
         children.push(jsxs("div", {

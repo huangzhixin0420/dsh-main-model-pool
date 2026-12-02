@@ -6,3 +6,5 @@
         enabled: false
         strategy: strict-priority
         pools: []
+        # 新会话默认启用智能体协作（DSH 内置 Agent Teams）。
+        teamOnNewSession: false

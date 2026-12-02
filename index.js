@@ -52,7 +52,7 @@ export const name = "dsh-main-model-pool";
  * 只需要 `agents`：监听 `agent/created` 并通过 `agent.model.select()` 落选择。
  * 不探测候选，所以不注入 `llm`。
  */
-export const inject = ["agents"];
+export const inject = ["agents", "sessions"];
 
 /** 单条池定义。 */
 const PoolEntry = z.object({
@@ -75,6 +75,10 @@ export const Config = z.object({
   // 且必须进配置指纹，否则切换策略不会触发换池。
   strategy: z.string().default(DEFAULT_STRATEGY).volatile(),
   pools: z.array(PoolEntry).default([]).volatile(),
+  // 新会话默认启用智能体协作（DSH 内置的 Agent Teams）。
+  // 独立于 enabled：模型池停了不代表协作也要停，反之亦然。
+  // 字段级 volatile 让它能在设置页热更新，读时经 readConfig() 解包。
+  teamOnNewSession: z.boolean().default(false).volatile(),
 });
 
 /**
@@ -89,6 +93,13 @@ export function apply(ctx, config) {
 
 export { readConfig, signatureOf, buildPool, normalizePoolEntries } from "./lib/config.js";
 export { freshVerdict, isFreshMainSession } from "./lib/fresh.js";
+export {
+  applyTeamMode,
+  readTeamFlag,
+  recordedTeamMode,
+  teamDefaultVerdict,
+  TEAM_MODE_EVENT,
+} from "./lib/team.js";
 export { SessionPool, routeKeyOf } from "./lib/pool.js";
 export {
   STRATEGIES,
