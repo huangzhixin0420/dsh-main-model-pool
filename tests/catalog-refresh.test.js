@@ -166,9 +166,21 @@ function stubContext(options = {}) {
   const remoteHandlers = new Map();
   const localHandlers = new Map();
   const effects = [];
-  const calls = { catalog: 0 };
+  const calls = { catalog: 0, models: 0 };
   const scope = stubScope();
   const remoteThrows = options.remoteThrows === true;
+  // 0.3.0 形状：`remote.models` 是独立 cordis 服务（名字带点），经 ctx.get 取；
+  // 此时 remote.session 仍有（selectModel 等），但不再有 modelCatalog 方法。
+  const modelsService = options.models === true
+    ? {
+      catalog() {
+        calls.models += 1;
+        const item = deferred();
+        pending.push(item);
+        return item.promise;
+      }
+    }
+    : undefined;
   const remote = {
     session: {
       modelCatalog() {
@@ -186,6 +198,10 @@ function stubContext(options = {}) {
     }
   };
   const ctx = {
+    // cordis 4.1/4.2 的 ctx.get：未注册的服务返回 undefined，不会抛。
+    get(name) {
+      return name === "remote.models" ? modelsService : undefined;
+    },
     remote,
     on(key, handler) {
       return addHandler(localHandlers, key, handler);
@@ -238,6 +254,28 @@ function newController(options = {}) {
   const controller = new TEST.__test.ModelPoolController(context.scope, context.ctx);
   return { context, controller };
 }
+
+test("0.3.0：优先走 remote.models.catalog（models/catalog RPC）", async () => {
+  const { context, controller } = newController({ models: true });
+  assert.equal(context.calls.models, 1, "0.3.0 上首屏应调 remote.models.catalog");
+  assert.equal(context.calls.catalog, 0, "0.3.0 上不应再调 remote.session.modelCatalog");
+  context.resolve(0, catalogResponse([catalogGroup("provider-a", "m-030")]));
+  await flush();
+  assert.equal(controller.catalogStatus, "ready");
+  assert.equal(controller.catalogGroups[0].models[0].id, "m-030");
+  // 事件刷新同样走新通道。
+  context.fireRemote("llm/models-updated");
+  assert.equal(context.calls.models, 2);
+  assert.equal(context.calls.catalog, 0);
+  controller.dispose();
+});
+
+test("0.2.2：remote.models 缺失时退回 remote.session.modelCatalog", async () => {
+  const { context, controller } = newController();
+  assert.equal(context.calls.models, 0, "0.2.2 上 ctx.get('remote.models') 返回 undefined");
+  assert.equal(context.calls.catalog, 1);
+  controller.dispose();
+});
 
 test("llm/models-updated 推送后重新拉取模型目录", async () => {
   const { context, controller } = newController();

@@ -621,6 +621,45 @@
         };
       };
 
+  // 读取「实时模型目录」入口的兼容解析。
+  //
+  // 0.3.0 把模型目录 RPC 从 `session/modelCatalog` 挪到了 `models/catalog`，
+  // 官方客户端 dsh-client-ui-model-selection@0.3.0-rc.1 的 catalog.ts:57 写的是
+  // `ctx.remote.models.catalog()`；0.2.2 的同一文件 :56 是
+  // `ctx.remote.session.modelCatalog()`。两者响应信封一致（{ ok, value:{groups,failures} }）。
+  //
+  // `remote.models` 是 0.3.0 才注册的 cordis 服务（名字带点，是独立服务，
+  // 不是 remote 对象的属性）：0.2.2 上不存在，所以**不能**写进 inject ——
+  // inject 里缺服务会让整个 fiber 永久 PENDING、插件静默不挂载。
+  // 用 ctx.get（cordis 4.1/4.2 同签名，未注册返回 undefined）探测，再退回旧路径。
+  function resolveModelCatalog(scope) {
+    var models;
+    try {
+      models = scope && typeof scope.get === "function" ? scope.get("remote.models") : undefined;
+    } catch (error) {
+      models = undefined;
+    }
+    if (models && typeof models.catalog === "function") {
+      return {
+        source: "remote.models.catalog",
+        call: function () { return models.catalog(); }
+      };
+    }
+    var remote;
+    try {
+      remote = scope && scope.remote;
+    } catch (error) {
+      remote = undefined;
+    }
+    if (remote && remote.session && typeof remote.session.modelCatalog === "function") {
+      return {
+        source: "remote.session.modelCatalog",
+        call: function () { return remote.session.modelCatalog(); }
+      };
+    }
+    return null;
+  }
+
       /**
        * 刷新实时模型目录（provider 分组 + 模型列表）。
        *
@@ -636,14 +675,11 @@
         if (this.disposed) return;
         var generation = this.catalogGeneration + 1;
         this.catalogGeneration = generation;
-        // ctx.remote 是 cordis 服务代理，未 inject 时读属性会直接抛，必须先兜住。
-        var remote;
-        try {
-          remote = this.ctx && this.ctx.remote;
-        } catch (error) {
-          remote = undefined;
-        }
-        if (!remote || !remote.session || typeof remote.session.modelCatalog !== "function") {
+        // ctx.remote 是 cordis 服务代理，未 inject 时读属性会直接抛，必须先兜住；
+        // remote.models（0.3.0）与 remote.session.modelCatalog（0.2.2）的分支在
+        // resolveModelCatalog 里统一解析，见其注释。
+        var catalog = resolveModelCatalog(this.ctx);
+        if (!catalog) {
           this.catalogStatus = "error";
           this.catalogFailure = "当前会话不支持模型目录，无法列出候选。";
           this.publish();
@@ -653,7 +689,7 @@
         this.publish();
         var pending;
         try {
-          pending = remote.session.modelCatalog();
+          pending = catalog.call();
         } catch (error) {
           pending = Promise.reject(error);
         }
@@ -1226,8 +1262,11 @@
       }
 
       exports.apply = apply;
-      // remote / remote.session 是读模型目录（ctx.remote.session.modelCatalog）的前置：
+      // remote / remote.session 是 0.2.2 读模型目录（ctx.remote.session.modelCatalog）的前置：
       // 不声明会抛 cannot get property "remote" without inject，整个条目 boot 失败。
+      // 0.3.0 的 `remote.models` 是另一个服务（名字带点的独立服务），**故意不写进 inject**：
+      // 0.2.2 上它不存在，写进去会让 fiber 永久 PENDING、插件静默不挂载。
+      // 它在 loadCatalog 里经 ctx.get("remote.models") 探测，见 resolveModelCatalog。
       exports.inject = ["slots", "remote", "remote.session", "configForms"];
 
       // 无 DOM 依赖的测试出口。
